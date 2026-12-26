@@ -4,6 +4,7 @@ import ctypes
 from ctypes import wintypes
 import json
 import os
+import platform
 import re
 import sys
 import threading
@@ -12,11 +13,12 @@ import weakref
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from PyQt6.QtCore import Qt, QAbstractNativeEventFilter, QEvent, QPoint, QTimer, pyqtSignal, QObject
-from PyQt6.QtGui import QFont
+from PyQt6.QtCore import Qt, QAbstractNativeEventFilter, QEvent, QPoint, QTimer, QUrl, pyqtSignal, QObject
+from PyQt6.QtGui import QDesktopServices, QFont
 from PyQt6.QtWidgets import (
     QApplication,
     QComboBox,
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -43,6 +45,106 @@ from core.solver import format_ace_status, format_next_draw_probs, solve_turn
 from ui.hud_zones import MultiZoneHudManager
 from vision.parser import GameScreenParser, ParseReport
 from vision.watcher import AutoScreenWatcher
+
+PROJECT_REPO_URL = "https://github.com/Suigetsusama/Endfield-Witchcraft-Assistant"
+PROJECT_ISSUES_URL = f"{PROJECT_REPO_URL}/issues/new"
+
+
+class AssistantFeedbackDialog(QDialog):
+    """关于与 Bug 反馈弹窗：附开源项目地址、Issues 入口及脱敏诊断摘要复制。"""
+
+    def __init__(self, parent: Optional[QWidget] = None, project_root: Optional[Path] = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("关于与 Bug 反馈 · 终末地巫数乱斗小助手")
+        self.setWindowFlags(
+            self.windowFlags() | Qt.WindowType.WindowStaysOnTopHint
+        )
+        self.resize(560, 360)
+        self.setStyleSheet(
+            """
+            QDialog { background-color: #0F131C; color: #E2E8F0; font-family: "Microsoft YaHei UI", "Segoe UI"; }
+            QLabel { color: #E2E8F0; }
+            QPushButton {
+                background-color: #1E293B; color: #F8FAFC; border: 1px solid #475569;
+                border-radius: 5px; padding: 5px 10px; font-size: 12px; font-weight: bold;
+            }
+            QPushButton:hover { border-color: #F0D228; color: #F0D228; }
+            """
+        )
+        self._diag_getter = None
+        root = project_root or Path(__file__).resolve().parent.parent
+        crash_path = root / "crash.log"
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(10)
+
+        lbl_title = QLabel("💬 开源项目地址与 Bug 反馈指引")
+        lbl_title.setStyleSheet("color: #F0D228; font-size: 15px; font-weight: bold;")
+        lay.addWidget(lbl_title)
+
+        info = QLabel(
+            f"<p style='line-height:160%;'>"
+            f"<b>开源主页：</b><a style='color:#38BDF8;' href='{PROJECT_REPO_URL}'>{PROJECT_REPO_URL}</a><br>"
+            f"<b>Bug 反馈：</b><a style='color:#FACC15;' href='{PROJECT_ISSUES_URL}'>{PROJECT_ISSUES_URL}</a>"
+            f"</p>"
+            f"<p style='line-height:160%; color:#CBD5E1;'>"
+            f"<b>遇到问题请按以下方式反馈：</b><br>"
+            f"1. <b>闪退 / 报错</b>：异常时会在程序同目录自动生成 <code>{crash_path.name}</code>，请将其中内容粘贴到 GitHub Issue。<br>"
+            f"2. <b>识别不准 / 浮窗错位 / 规则异常</b>：点下方「📋 复制诊断摘要」（仅含系统、屏幕分辨率、当前阶段与模型等脱敏信息，不含玩家昵称），并附上当时游戏画面截图提交 Issue。<br>"
+            f"3. <b>隐私承诺</b>：本开源版纯内存只读分析，不自动录屏、不存图、不写对局日志。"
+            f"</p>"
+        )
+        info.setWordWrap(True)
+        info.setTextFormat(Qt.TextFormat.RichText)
+        info.setOpenExternalLinks(True)
+        info.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextBrowserInteraction
+            | Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        info.setStyleSheet(
+            "background-color: #111827; border: 1px solid #334155; "
+            "border-radius: 6px; padding: 10px; font-size: 12px;"
+        )
+        lay.addWidget(info, 1)
+
+        row1 = QHBoxLayout()
+        row1.setSpacing(6)
+        btn_repo = QPushButton("🌐 打开项目主页")
+        btn_repo.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(PROJECT_REPO_URL)))
+        btn_issue = QPushButton("🐛 提交 Bug (Issues)")
+        btn_issue.setStyleSheet(
+            "QPushButton { background-color: #92400E; color: #FEF3C7; border: 1px solid #F59E0B; "
+            "border-radius: 5px; padding: 5px 10px; font-size: 12px; font-weight: bold; } "
+            "QPushButton:hover { background-color: #B45309; }"
+        )
+        btn_issue.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(PROJECT_ISSUES_URL)))
+        self.btn_copy_diag = QPushButton("📋 复制诊断摘要")
+        self.btn_copy_diag.clicked.connect(self._copy_diag)
+        row1.addWidget(btn_repo)
+        row1.addWidget(btn_issue)
+        row1.addWidget(self.btn_copy_diag)
+        lay.addLayout(row1)
+
+        row2 = QHBoxLayout()
+        row2.addStretch(1)
+        btn_close = QPushButton("关闭")
+        btn_close.clicked.connect(self.hide)
+        row2.addWidget(btn_close)
+        lay.addLayout(row2)
+
+    def set_diag_getter(self, getter) -> None:
+        self._diag_getter = getter
+        self.btn_copy_diag.setText("📋 复制诊断摘要")
+
+    def _copy_diag(self) -> None:
+        text = str(self._diag_getter() or "") if callable(self._diag_getter) else ""
+        app = QApplication.instance()
+        if app is not None and hasattr(app, "clipboard"):
+            cb = app.clipboard()
+            if cb is not None:
+                cb.setText(text)
+                self.btn_copy_diag.setText("已复制 ✓")
 
 
 ARCHETYPE_QUICK_BUTTONS: List[Tuple[Optional[str], str]] = [
@@ -479,6 +581,12 @@ class OverlayWindow(QWidget):
             "background-color: rgba(59, 130, 246, 180); color: white; padding: 2px 5px; border-radius: 3px; font-size: 11px;"
         )
         hdr.addWidget(self.mode_badge)
+
+        self.btn_help = QPushButton("?")
+        self.btn_help.setToolTip(f"关于与 Bug 反馈（项目主页 / 提交日志指引：{PROJECT_REPO_URL}）")
+        self.btn_help.setFixedSize(22, 22)
+        self.btn_help.clicked.connect(self.open_feedback_dialog)
+        hdr.addWidget(self.btn_help)
 
         self.btn_collapse = QPushButton("▴")
         self.btn_collapse.setToolTip("收起/展开详细面板 (快捷键 F5)")
@@ -1733,6 +1841,48 @@ class OverlayWindow(QWidget):
             if existing:
                 go_lines.append(existing)
             self.detail_box.setPlainText("\n".join(go_lines))
+
+    def open_feedback_dialog(self) -> None:
+        if not hasattr(self, "_feedback_dialog") or self._feedback_dialog is None:
+            self._feedback_dialog = AssistantFeedbackDialog(self, project_root=self.project_root)
+        self._feedback_dialog.set_diag_getter(self._build_sanitized_diag_text)
+        self._feedback_dialog.show()
+        self._feedback_dialog.raise_()
+        self._feedback_dialog.activateWindow()
+
+    def _build_sanitized_diag_text(self) -> str:
+        """构建纯脱敏诊断摘要（绝不包含玩家昵称、截图或本机绝对路径）。"""
+        scr_txt = "unknown"
+        try:
+            app = QApplication.instance()
+            if app is not None and app.primaryScreen() is not None:
+                g = app.primaryScreen().geometry()
+                dpr = app.primaryScreen().devicePixelRatio()
+                scr_txt = f"{g.width()}x{g.height()} (scale={dpr:.2f})"
+        except Exception:
+            pass
+        rect_txt = "未捕获"
+        if getattr(self, "_last_game_rect", None):
+            r = self._last_game_rect
+            try:
+                rect_txt = f"{r[2]}x{r[3]}"
+            except Exception:
+                rect_txt = "已捕获"
+        phase = getattr(self, "_last_known_phase", "unknown")
+        model_tag = self._go_model_tag() or "none"
+        hud_on = bool(getattr(self.hud_zones, "enabled", False))
+        blessing_cnt = len(getattr(self.state, "active_blessings", []) or [])
+        deck_cnt = len(getattr(self.state, "deck", []) or [])
+        return (
+            "### Endfield-Witchcraft-Assistant 诊断摘要（已脱敏）\n"
+            f"- 项目地址: {PROJECT_REPO_URL}\n"
+            f"- 操作系统: {platform.platform()}\n"
+            f"- Python: {sys.version.split()[0]} (frozen={getattr(sys, 'frozen', False)})\n"
+            f"- 屏幕分辨率: {scr_txt} | 游戏窗口尺寸: {rect_txt}\n"
+            f"- 当前阶段: {phase} | 多区浮窗: {'开' if hud_on else '关'} | RL模型: {model_tag}\n"
+            f"- 识别状态: 己方祝福数={blessing_cnt}, 牌库张数={deck_cnt}\n"
+            "- 问题描述 & 复现步骤: （请在此补充，并附上当时游戏画面截图）\n"
+        )
 
     # Drag window & double-click header to reset default size
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
