@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+build/
+dist/
+_exe_build/
+releases/
+*.log
+*.spec
+config/player_config.json
+.DS_Store
+Thumbs.db
+pytest-of-*/
